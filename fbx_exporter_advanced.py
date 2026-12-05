@@ -35,7 +35,10 @@ Blender -> 3ds Max Bridge, without going through 3ds Max:
     bone on a turret) are rebuilt as the Bridge 2.5 builds them: the dummy
     hangs under that object with no constraint and keeps its own keys, its axes
     turned in 90 degree steps so Y points up and Z to the front (user property
-    BlenderBoneAxes), and several Armature modifiers on a mesh become one Skin.
+    BlenderBoneAxes), and several Armature modifiers on a mesh become one Skin;
+  * Size scales the whole export (geometry, shape keys, positions, location
+    keys, skin and bind-pose matrices) and keeps every rotation and scale value:
+    at 0.01 one metre becomes one centimetre and transform scales stay 1.
 
 The conventions were measured on 3ds Max 2024 / FBX plug-in 2020.3.2 files.
 """
@@ -43,12 +46,12 @@ The conventions were measured on 3ds Max 2024 / FBX plug-in 2020.3.2 files.
 bl_info = {
     "name": "FBX Exporter Advanced",
     "author": "Kruglov Iurii, Claude (Anthropic)",
-    "version": (0, 4, 0),
+    "version": (0, 5, 0),
     "blender": (3, 6, 0),
     "location": "File > Export > FBX Advanced (.fbx)",
     "description": "FBX export of the asset assembly as 3ds Max writes it: Y-up pre-rotation, centimetres, "
                    "rotation orders, exact keys, bones as dummies or exact bones with Skin and bind pose, "
-                   "bones linked to objects (Child Of) under those objects. "
+                   "bones linked to objects (Child Of) under those objects, export size. "
                    "Geometry from Blender's FBX exporter",
     "doc_url": "https://github.com/IuriiKruglov/FBXExporterAdvanced",
     "tracker_url": "https://github.com/IuriiKruglov/FBXExporterAdvanced/issues",
@@ -69,7 +72,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Euler, Matrix, Quaternion, Vector
 
-ADDON_VERSION = "0.4.0"
+ADDON_VERSION = "0.5.0"
 KTIME = 46186158000                       # FBX time units per second
 FBX_VERSION = 7400                        # FBX 2014/2015, like the 3ds Max preset
 CONV = Matrix.Rotation(-math.pi / 2.0, 4, 'X')   # Z-up -> Y-up, written as PreRotation on roots
@@ -888,6 +891,9 @@ GEOMETRY_FIXED = dict(
     axis_forward='Y', axis_up='Z', use_space_transform=True, bake_space_transform=True,
     bake_anim=False, batch_mode='OFF',
 )
+# Size reaches the geometry through Blender's FBX Scale (global_scale), which accepts 0.001 - 1000
+# (Blender 3.6 - 5.2) and clamps anything else: outside that range the vertices would not match the positions.
+SIZE_RANGE = (0.001, 1000.0)
 
 
 def _fbx_operator_props():
@@ -903,12 +909,18 @@ def _fbx_operator_props():
         return None
 
 
-def export_geometry(filepath, user_settings):
+def export_geometry(filepath, user_settings, size=1.0):
+    """The geometry in centimetres x size: with Apply Transform (bake_space_transform), Blender's exporter
+    bakes its scale (units x Scale) into the vertices and shape keys; normals keep their direction."""
     valid = _fbx_operator_props()
     if valid is None:
         raise RuntimeError("Blender's FBX exporter (io_scene_fbx) is not available.")
     kwargs = {k: v for k, v in user_settings.items() if k in valid}
     kwargs.update({k: v for k, v in GEOMETRY_FIXED.items() if k in valid})
+    if "global_scale" in valid:
+        kwargs["global_scale"] = size
+    elif abs(size - 1.0) > 1e-12:
+        raise RuntimeError("Blender's FBX exporter has no Scale setting; Size needs it.")
     kwargs["filepath"] = filepath
     if "check_existing" in valid:
         kwargs["check_existing"] = False
@@ -1319,21 +1331,23 @@ def _bone_hints(fcs, frames):
     return out
 
 
-STATIC_EPS = {"T": 1e-4, "R": 1e-4, "S": 1e-6}    # cm, degrees, factor
+STATIC_EPS = {"T": 1e-4, "R": 1e-4, "S": 1e-6}    # cm (at Size 1), degrees, factor
 
 
-def _axis_moves(seq, static, eps):
+def _axis_moves(seq, static, eps, ref=1.0):
+    """ref: the value that 1.0 stands for. Translations pass Size, so a channel is static or animated
+    whatever the export size (the test equals the Size 1 test on values scaled by Size)."""
     lo, hi = min(seq), max(seq)
-    return hi - lo > eps * max(1.0, abs(hi)) or abs(seq[0] - static) > eps * max(1.0, abs(static))
+    return hi - lo > eps * max(ref, abs(hi)) or abs(seq[0] - static) > eps * max(ref, abs(static))
 
 
-def build_curves(n, fps, rot_map, rig_fc=None, only_animated=True):
+def build_curves(n, fps, rot_map, rig_fc=None, only_animated=True, size=1.0):
     """n.curves['T'|'R'|'S'] = [Curve or None per axis].
     Exact Keys: keys on Blender's key frames only, exact values there, 3ds Max auto tangents
     (bone dummies: tangent types from Blender's interpolation, as the bridge sets them).
     Baked nodes (Bake Every Frame, constraints, drivers, NLA, ...): a linear key on every frame.
     only_animated: channels whose value never changes get no curve (the node keeps their exact
-    static value)."""
+    static value). size: the export Size, for the static test of translations."""
     n.curves = {}
     vals = {}
     prev = Vector([math.radians(x) for x in n.static[1]])
@@ -1358,7 +1372,8 @@ def build_curves(n, fps, rot_map, rig_fc=None, only_animated=True):
                 seq = [math.degrees(x) for x in seq]
             per_axis.append(seq)
         static = n.static[gi[g]]
-        moves = [_axis_moves(per_axis[a], static[a], STATIC_EPS[g]) for a in range(3)]
+        ref = size if g == "T" else 1.0
+        moves = [_axis_moves(per_axis[a], static[a], STATIC_EPS[g], ref) for a in range(3)]
         if not any(moves) and (only_animated or n.bake):
             continue
         if n.bake:
@@ -1710,12 +1725,18 @@ def assemble(root, nodes, skins, plans, U, opts, warnings, rest_world, pose_worl
 
 def export_fbx_advanced(context, filepath, opts):
     """opts: scope, pose_frame, bones ('DUMMIES'|'EXACT'), animation (bool), fps (None = scene),
-    curves ('EXACT'|'BAKE'), only_animated, geometry settings. Without animation the file is the same, minus the keys and
+    curves ('EXACT'|'BAKE'), only_animated, size (1.0 = real size in centimetres), geometry settings. Without animation the file is the same, minus the keys and
     the take: static values are computed exactly as for the animated export."""
     t_start = time.perf_counter()
     scene = context.scene
     warnings = []
-    U = unit_to_cm(scene)
+    size = float(opts.get("size", 1.0))
+    if not SIZE_RANGE[0] * (1.0 - 1e-6) <= size <= SIZE_RANGE[1] * (1.0 + 1e-6):     # also rejects NaN
+        raise RuntimeError("Size must be between %g and %g (the range of Blender's FBX Scale, which scales "
+                           "the geometry)." % SIZE_RANGE)
+    # Size is a uniform scale about the origin applied to the whole file (D @ M @ D^-1 for every matrix,
+    # D x for the geometry): positions scale with it, rotations and scales keep their values.
+    U = unit_to_cm(scene) * size
     scope = scope_objects(context, opts["scope"])
     if not scope:
         raise RuntimeError("Nothing to export.")
@@ -1784,13 +1805,13 @@ def export_fbx_advanced(context, filepath, opts):
                     g = _BONE_PATHS.get(m.group(2)) if m else None
                     if g:
                         rig_fc[g].append(fc)
-            build_curves(n, fps, rot_maps[n], rig_fc, opts.get("only_animated", True))
+            build_curves(n, fps, rot_maps[n], rig_fc, opts.get("only_animated", True), size)
 
         # geometry through Blender's own exporter
         scene.frame_set(pose_frame)
         strip_for_fbx(context, state, plans)
         skins = collect_skin_data(context, plans, scope, warnings)
-        export_geometry(tmp, opts.get("geometry", {}))
+        export_geometry(tmp, opts.get("geometry", {}), size)
     finally:
         errors = restore_state(context, state)
         _restore_mode(context, mode_obj, mode_prev)
@@ -1842,6 +1863,13 @@ class EXPORT_SCENE_OT_fbx_advanced(bpy.types.Operator, ExportHelper):
     scope: EnumProperty(name="Objects", items=(('VISIBLE', "All Visible", "All objects visible in the view layer"),
                                                ('SELECTED', "Selected", "Selected objects only")),
                         default='VISIBLE')
+    size: FloatProperty(
+        name="Size", default=1.0, min=SIZE_RANGE[0], max=SIZE_RANGE[1], soft_min=SIZE_RANGE[0],
+        soft_max=SIZE_RANGE[1], step=1, precision=4,
+        description="Scale of the whole export: geometry, shape keys, positions and location keys. Rotations and "
+                    "scales keep Blender's values, so a scale of 1 stays 1 and the keys stay as they are. "
+                    "1: real size, in centimetres. 0.01: one metre becomes one centimetre, the sizes that Blender's "
+                    "FBX exporter gives with Scale 0.01 and Apply Scalings: FBX Units Scale in a centimetre scene")
     pose_frame: IntProperty(name="Pose Frame", default=0,
                             description="Frame of the static pose (the 3ds Max import frame). "
                                         "Without animation, the assembly is written in this pose")
@@ -1892,6 +1920,7 @@ class EXPORT_SCENE_OT_fbx_advanced(bpy.types.Operator, ExportHelper):
         layout.use_property_decorate = False
         col = layout.column()
         col.prop(self, "scope")
+        col.prop(self, "size")
         col.prop(self, "pose_frame")
         col.prop(self, "bones")
         col = layout.column(heading="Export")       # the heading labels the first checkbox
@@ -1916,7 +1945,7 @@ class EXPORT_SCENE_OT_fbx_advanced(bpy.types.Operator, ExportHelper):
     def execute(self, context):
         opts = {
             "scope": self.scope, "pose_frame": self.pose_frame, "animation": self.use_animation, "bones": self.bones,
-            "curves": self.curves, "only_animated": self.only_animated,
+            "curves": self.curves, "only_animated": self.only_animated, "size": self.size,
             "fps": self.fps_custom if self.fps_mode == 'CUSTOM' else None,
             "geometry": {"use_mesh_modifiers": self.use_mesh_modifiers, "mesh_smooth_type": self.mesh_smooth_type,
                          "use_tspace": self.use_tspace, "use_triangles": self.use_triangles,
@@ -1931,9 +1960,10 @@ class EXPORT_SCENE_OT_fbx_advanced(bpy.types.Operator, ExportHelper):
         for w in stats["warnings"][:8]:
             self.report({'WARNING'}, w)
         anim = ("%d animated" % stats["animated"]) if self.use_animation else "no animation"
-        self.report({'INFO'}, "FBX Advanced: %d nodes (%s), %d %s, %d skins in %.2f s"
+        size = "" if abs(self.size - 1.0) < 1e-12 else ", size %g" % self.size
+        self.report({'INFO'}, "FBX Advanced: %d nodes (%s), %d %s, %d skins%s in %.2f s"
                     % (stats["nodes"], anim, stats["dummies"], "bones" if self.bones == 'EXACT' else "dummies",
-                       stats["skins"], stats["seconds"]))
+                       stats["skins"], size, stats["seconds"]))
         return {'FINISHED'}
 
 

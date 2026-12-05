@@ -15,10 +15,11 @@ It exists because Blender's stock FBX exporter does a poor job on complex assets
   - keys on Blender's key frames with 3ds Max tangents, or no animation at all;
   - armatures as Null "dummies" (Z forward, Y up) with a Skin deformer and a bind pose, or as **exact bones**: skeleton bones with the Blender bones' own axes and keys. See [Exact bones](#exact-bones);
   - assemblies: a bone that follows an object with a *Child Of* hangs under that object, as the Blender → 3ds Max bridge 2.5 builds it. See [Assemblies](#assemblies-bones-linked-to-objects).
+- **Size:** export smaller or larger without touching rotations and scales. At 0.01, one metre becomes one centimetre, a scale of 1 stays 1 and the animation keeps its keys. See [Size](#size).
 
 The animations above were exported from Blender with this add-on and played in Unity: landing gear and hatches (left), and the rear view with the skinned engine nozzles (right).
 
-**Version:** 0.4.0 · **Blender:** 3.6 LTS to 5.2 · **License:** GPL-3.0-or-later
+**Version:** 0.5.0 · **Blender:** 3.6 LTS to 5.2 · **License:** GPL-3.0-or-later
 
 Created by Claude (Anthropic) under the leadership of Kruglov Iurii.
 
@@ -31,6 +32,7 @@ Created by Claude (Anthropic) under the leadership of Kruglov Iurii.
 - [Use](#use)
 - [Options](#options)
 - [Keys](#keys)
+- [Size](#size)
 - [What is written](#what-is-written)
 - [Assemblies: bones linked to objects](#assemblies-bones-linked-to-objects)
 - [Exact bones](#exact-bones)
@@ -76,7 +78,7 @@ The add-on comes in two forms with the same code inside. Install only one of the
 
 | File | Blender | Installs as |
 |---|---|---|
-| `fbx_exporter_advanced-0.4.0.zip` | 4.2 and later | Extension |
+| `fbx_exporter_advanced-0.5.0.zip` | 4.2 and later | Extension |
 | `fbx_exporter_advanced.py` | 3.6 and later | Legacy add-on |
 
 **Blender 4.2 and later (4.5, 5.x)**
@@ -118,6 +120,7 @@ The status bar reports the result:
 ```
 FBX Advanced: 65 nodes (35 animated), 2 dummies, 1 skins in 0.35 s
 FBX Advanced: 65 nodes (no animation), 2 dummies, 1 skins in 0.36 s
+FBX Advanced: 65 nodes (35 animated), 2 dummies, 1 skins, size 0.01 in 0.25 s
 ```
 
 ---
@@ -129,6 +132,7 @@ FBX Advanced: 65 nodes (no animation), 2 dummies, 1 skins in 0.36 s
 | Option | Default | Meaning |
 |---|---|---|
 | **Objects** | All Visible | *All Visible* or *Selected* |
+| **Size** | 1 | Scale of the whole export, from 0.001 to 1000. *1*: real size, in centimetres. *0.01*: one metre becomes one centimetre. Rotations and scales keep Blender's values, so a scale of 1 stays 1. See [Size](#size) |
 | **Pose Frame** | 0 | Frame of the static pose (the bridge's import frame). Without animation, the assembly is written in this pose |
 | **Bones** | Dummies | **Dummies:** the deform bones, their parents and the bones carrying objects become Null dummies (Z forward, Y up), as the bridge builds them by default. **Exact Bones:** every bone becomes a skeleton bone with the Blender bone's own axes, its rest pose as `PreRotation` and Blender's channel values as keys, as the bridge's *Exact bones* option builds them. See [Exact bones](#exact-bones) |
 | **Export Animation** | On | *On*: the animated assembly. *Off*: the same assembly without animation. The file has no keys and no take, and every node holds its pose at *Pose Frame*, with the same values as in the animated file. The three options below apply only with animation (greyed out without it) |
@@ -161,12 +165,37 @@ Some animation cannot be written as keys on Blender's key frames. In those cases
 
 ---
 
+## Size
+
+*Size* scales the whole export about the origin. *1* writes the real size in centimetres. *0.01* writes everything at a hundredth: one metre becomes one centimetre.
+
+- **Scaled by Size:** geometry and shape keys, every position (static and keyed), the tangents of location keys, the skin's `Transform` / `TransformLink` matrices and the bind pose.
+- **Unchanged:** every rotation and scale value, pre-rotations, key times, tangent types and weights, skin weights, normals and UVs. A scale of 1 stays 1, and the animation keeps its keys.
+- **Keyed channels:** the limit below which a translation counts as still scales with *Size*, so whether a channel gets keys does not depend on the size (apart from 32-bit rounding noise right at the limit, see [Verification](#verification)).
+
+The file stays in centimetres (`UnitScaleFactor` 1). The size is in the numbers, not in the declared unit, so the result does not depend on how an importer converts units.
+
+*Size* goes from 0.001 to 1000: the geometry is scaled by Blender's own exporter, whose *Scale* has that range.
+
+**Compared with Blender's FBX exporter.** With *Scale* 0.01 and *Apply Scalings: FBX Units Scale* (in a scene with Blender's default units), Blender writes the 0.01 into the root objects' scale and declares metres. An importer working in centimetres, such as Maya by default, converts the metres by scaling the roots by 100, which gives scale 1. Read into a centimetre scene, both files give the same result:
+
+| | Blender FBX: *Scale* 0.01, *FBX Units Scale* | FBX Advanced: *Size* 0.01 |
+|---|---|---|
+| Unit declared in the file | metres | centimetres |
+| Root scale in the file | 0.01 | 1 |
+| Root scale after import into a centimetre scene | 1 | 1 |
+| Positions and sizes after import | the same | the same |
+
+Test: a three-level hierarchy, read with the ufbx library converting into centimetres the way the FBX SDK does.
+
+---
+
 ## What is written
 
 | Item | Value |
 |---|---|
 | Axis | Y-up (`UpAxis` 1, `FrontAxis` +2, `CoordAxis` +0, `OriginalUpAxis` 2), as 3ds Max with *Up Axis: Y-up* |
-| Units | Centimetres, `UnitScaleFactor` 1 (3ds Max and Unity *Units: Automatic* with cm system units) |
+| Units | Centimetres, `UnitScaleFactor` 1 (3ds Max and Unity *Units: Automatic* with cm system units). With a [Size](#size) other than 1, every position is multiplied by it; the unit stays centimetres |
 | Root nodes | `PreRotation` (−90, 0, 0) and `RotationActive` 1. Position written as (x, z, −y) |
 | Other nodes | Local transform relative to the 3ds Max parent, in cm |
 | Rotation order | The object's Blender rotation mode (`RotationOrder`, with `RotationActive` 1). Quaternion and axis-angle objects use XYZ. Bone dummies use XYZ, as the bridge creates them. Exact bones keep the bone's Euler order (quaternion and axis-angle bones: XYZ) |
@@ -292,6 +321,12 @@ Test asset: Plane: 60 meshes, 3 empties, 2 skinned bones, 35 animated nodes, YXZ
 | Assemblies: the CSLM12 gun mount (one armature with *Child Of*, and the hand-made version with two armatures), and test rigs with a bone linked to a bone of another armature, an armature moved after *Set Inverse*, an object parented to a bone of a linked rig, and links that must not be made (half influence, keyed influence, hidden target, a target that hangs under the bone itself) | Node world matrices vs Blender ≤ 0.00006 cm on key frames (*Exact Keys*) and on every frame (*Bake Every Frame*); the skinned mesh computed from the FBX clusters vs Blender's mesh ≤ 0.00011 cm; bind pose valid. Blender 4.2 and 5.2 |
 | *Exact Bones*: a rig with Euler bones in four rotation orders, a whole turn (0° → 400°), location and scale keys, a non-deform control bone, an object on a bone, a scaled armature and a root bone linked with *Child Of*; the test asset, the stress scene, the CSLM12 assemblies and the test rigs above | Node world matrices vs Blender ≤ 0.0001 cm (on key frames with *Exact Keys*, on every frame with *Bake Every Frame*); the skinned mesh computed from the FBX clusters ≤ 0.0002 cm; `Lcl Rotation` keys equal Blender's Euler channel values (≤ 0.00002°); bind pose valid. The independent ufbx reader gives the same node world matrices (≤ 0.0001 cm). Blender 4.2 and 5.2 |
 | Scenes without linked bones: the test asset, two more assets and the stress scenes, with and without animation, and with *Bake Every Frame* | The same file as 0.3.1: 27 exports compared, only the creation time and Blender's random document ID differ |
+| *Size* 1 vs 0.4.0: the test asset, two more assets, the stress scene, the CSLM12 assembly, the Euler link rig, a link-chain rig, a shape-key scene and a tank (421 nodes, 276 meshes, 4 skins), each with *Exact Keys*, *Bake Every Frame*, *Exact Bones* and without animation, in Blender 4.2 and 5.2 (the tank in 5.2) | The same file as 0.4.0: 68 exports compared, only the creation time differs |
+| *Size* 0.01 vs *Size* 1, value by value, the same 68 exports | Positions are ×0.01 within 0.0001 cm (at real size), the rounding of Blender's 32-bit matrices: static and keyed translations, skin and bind-pose matrices; the tangents of translation keys likewise (within 0.00012 cm/s). Vertices and shape keys are exactly ×0.01. Every other value is identical: rotations, scales, pre-rotations, key times, key flags, tangent weights, normals, UVs, skin weights and connections. 60 exports match this way. The other 8 differ only by rounding noise, in three places, each in Blender 4.2 and 5.2: a translation that is constant in Blender but varies by 0.00013 cm with *Bake Every Frame* is keyed at *Size* 1 (as in 0.4.0) and constant at 0.01; at a hold whose two keys differ by 0.000015 cm at *Size* 1, one key of two curves has a slope of 0.0011 cm/s at *Size* 1 and 0 at 0.01; a translation of 0.0000076 cm at *Size* 1 is 0 at 0.01 |
+| *Size* 0.01 vs *Size* 1, evaluated by the ufbx library: every node's world matrix at every frame of the 51 animated exports, and every skinned mesh (10 meshes in 7 scenes, the tank's tracks, gun and barrel among them) at five frames | World positions ×0.01 within 0.00015 cm (at real size), rotation and scale of every node identical; skinned vertices ×0.01 within 0.00005 cm (at real size) |
+| *Size* 0.01 with *Bake Every Frame*: every node's world matrix vs Blender at every frame, the same scenes | ≤ 0.0002 cm (at real size), as at *Size* 1 |
+| *Size* 0.001 and 1000, the ends of its range, on the test asset | Geometry and positions scaled alike, within 0.00006 cm (at real size). Beyond the ends, the option stops at them and a script call is refused |
+| Installed from the `.zip` and the `.py` in Blender 4.2 and 5.2, exported through *File → Export* with *Size* 1 and 0.01 (*Exact Keys*, *Bake Every Frame*, *Exact Bones*, no animation) | The same files as the tests above (apart from the creation time and Blender's random document ID); the add-on unregisters cleanly when removed |
 
 ---
 
@@ -305,7 +340,7 @@ Test asset: Plane: 60 meshes, 3 empties, 2 skinned bones, 35 animated nodes, YXZ
   - several Armature modifiers on one mesh become one Skin. Blender applies them one after another, so where a vertex has weights in more than one of them, its result differs from the Skin;
   - envelopes, the vertex-group mask and *Preserve Volume* are ignored (warnings);
   - B-Bone curvature is not converted.
-- **Units:** centimetres only.
+- **Units:** the file is always in centimetres. [Size](#size) changes the numbers, not the declared unit.
 - **Assemblies:** a link is a fixed parent. A bone that is picked up and dropped (keyed *Child Of* influence) is not linked; it is baked under the armature's parent.
 
 ---
@@ -314,6 +349,7 @@ Test asset: Plane: 60 meshes, 3 empties, 2 skinned bones, 35 animated nodes, YXZ
 
 | Version | Changes |
 |---|---|
+| **0.5.0** | **Size** option (0.001 – 1000): scales the whole export (geometry, shape keys, positions and location keys, skin and bind-pose matrices) and keeps every rotation and scale value. At 0.01, one metre becomes one centimetre and a scale of 1 stays 1, as Blender's FBX exporter gives with *Scale* 0.01 and *Apply Scalings: FBX Units Scale* in a centimetre scene. With *Size* 1, the same file as 0.4.0 |
 | **0.4.0** | **Bones: Exact Bones** option: every bone becomes a skeleton bone (`LimbNode`) with the Blender bone's own axes, its rest pose as `PreRotation` and Blender's channel values as keys, as the bridge's *Exact bones* option builds them. **Assemblies:** a root bone that follows an object (or a bone of another armature) with a plain *Child Of* becomes a dummy under that object, with no constraint and its own keys, instead of a per-frame bake. The dummies of such rigs point Y up and Z to the front (the bone's axes turned in 90° steps) and carry the 3ds Max user property `BlenderBoneAxes`, as the Blender → 3ds Max bridge 2.5 builds them. Several Armature modifiers on one mesh become one Skin. Scenes without such links give the same file as 0.3.1 |
 | **0.3.1** | *Frame Rate* defaults to *Custom*, 30 fps. First public release, also as a Blender 4.2+ extension |
 | **0.3** | *Export Animation* checkbox: the assembly with animation, or the same assembly without animation in the pose of *Pose Frame* |
